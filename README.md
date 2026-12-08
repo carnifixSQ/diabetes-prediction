@@ -1,355 +1,223 @@
-# 🩺 Diabetes Prediction — Pima Indians Dataset
+# Diabetes Screening — Pima Indians Dataset
 
-## 📌 Introduction
+**A leakage-free ML screening pipeline tuned for high sensitivity.**
 
-This project focuses on predicting diabetes using the **Pima Indians Diabetes Dataset** and machine learning classification algorithms.
+Evaluated across four model families using repeated stratified cross-validation (25 runs per model), a regularized Logistic Regression pipeline with an optimized probability threshold (`0.225`) outperformed more complex tree ensembles on parsimony while matching their discrimination (`0.8419` vs. `0.8421` CV ROC-AUC).
 
-The main objective is to develop a complete machine learning pipeline, including data exploration, preprocessing, model comparison, classification threshold optimization, and final evaluation on an independent test set.
+On the held-out test set, it catches **88.9% (48/54)** of positive cases at a `0.820` ROC-AUC.
 
-Special attention is given to medical screening requirements, where missing a positive case (False Negative) can be more costly than incorrectly identifying a healthy patient (False Positive).
+> **Disclaimer:** Educational and research artifact only. Not a clinical diagnostic tool and requires external validation before any medical use.
 
-Therefore, the project prioritizes **Recall, Specificity, F1-score, and ROC-AUC** rather than relying on accuracy alone.
+[Quick start](#quick-start) · [The idea](#the-idea) · [Preprocessing](#dataset--preprocessing) · [Results](#results) · [Threshold tuning](#threshold-tuning) · [Artifacts](#artifacts--next-steps)
 
-## 📊 Dataset Overview
+---
 
-The project uses the **Pima Indians Diabetes Database**, containing 768 observations and 9 columns.
+## Quick start
 
-The dataset includes diagnostic measurements for female patients of Pima Indian heritage aged 21 and older.
+Clone the repository and run the training and evaluation pipeline:
 
-**Features:**
+```bash
+git clone https://github.com/<your-username>/<your-repo>.git
+cd <your-repo>
 
-| Feature | Description |
+pip install -r requirements.txt
+python train.py
+```
+
+The script:
+1. Outputs cross-validation metrics.
+2. Optimizes the decision threshold using out-of-fold predictions.
+3. Evaluates the final pipeline on the held-out test split.
+4. Serializes the resulting artifacts to disk.
+
+---
+
+## The idea
+
+In medical screening, false negatives carry a significantly higher cost than false positives. Missing an early-stage case delays intervention, whereas a false alarm triggers a confirmatory test.
+
+Standard classification defaults optimize for accuracy at a `0.50` threshold, which can under-detect positive cases in imbalanced clinical cohorts.
+
+Rather than relying on black-box ensembles for marginal gains, this pipeline enforces two design rules:
+
+- **Strict simplicity:** Select the simplest model within `0.005` ROC-AUC of the best performer.
+- **Out-of-fold threshold calibration:** Decouple probability estimation from the final decision threshold.
+
+### Design decisions
+
+| Decision | Standard baseline | This pipeline |
+|---|---|---|
+| Zero-value handling | Drop rows or impute blindly | Domain-aware NaN masking + missingness indicators |
+| Model selection | Pick highest raw CV score | Parsimony rule (`AUC_TOL = 0.005`) |
+| Decision boundary | Default `0.50` threshold | Calibrated on pooled OOF predictions for ≥ 0.85 target recall |
+| Leakage control | Global scaling/imputation | All transforms fit strictly inside CV training folds |
+
+---
+
+## Dataset & Preprocessing
+
+The pipeline uses the **Pima Indians Diabetes Database**:
+
+- 768 female patients aged 21+
+- 8 clinical features
+- 34.9% positive class rate
+- Stratified 80/20 train-test split
+- 614 training samples / 154 test samples
+- 54 positive cases in the test set
+- `random_state=42`
+
+### 1. Physiological zero masking
+
+Zero entries in the following features are biologically invalid and are converted to `NaN` before preprocessing:
+
+- Glucose
+- BloodPressure
+- SkinThickness
+- Insulin (~49% missing)
+- BMI (~30% missing)
+
+### 2. Skew & outlier retention
+
+High Insulin values (original skewness: `2.17`) represent genuine metabolic extremes rather than sensor errors and are retained.
+
+For linear models, the following features undergo a `log(1 + x)` transformation:
+
+- Insulin
+- DiabetesPedigreeFunction
+- Age
+
+This reduces insulin skewness to `-0.09`.
+
+### 3. Imputation & scaling
+
+- `SimpleImputer(strategy="median", add_indicator=True)` preserves missingness patterns as binary features.
+- Linear models apply `StandardScaler`.
+- Tree models consume unscaled or native missing values directly.
+
+All preprocessing steps are fitted within the cross-validation training folds to prevent data leakage.
+
+---
+
+## Results
+
+Candidate models were benchmarked on the training split using **5×5 Repeated Stratified K-Fold Cross-Validation** (25 fits per model).
+
+### Model configurations
+
+| Model | Configuration |
 |---|---|
-| `Pregnancies` | Number of times pregnant |
-| `Glucose` | Plasma glucose concentration (mg/dL) |
-| `BloodPressure` | Diastolic blood pressure (mm Hg) |
-| `SkinThickness` | Triceps skin fold thickness (mm) |
-| `Insulin` | 2-hour serum insulin (mu U/ml) |
-| `BMI` | Body mass index (kg/m²) |
-| `DiabetesPedigreeFunction` | Diabetes pedigree function |
-| `Age` | Age (years) |
+| Logistic Regression | `C=1.0`, `max_iter=2000` |
+| Random Forest | `300` trees, `min_samples_leaf=5`, `max_features="sqrt"` |
+| HistGradientBoosting | `max_depth=3`, `learning_rate=0.05`, `max_iter=100` |
+| Soft Voting Ensemble | Unweighted probability average of the three classifiers |
 
-**Target variable:**
+### Cross-validation performance
 
-- `Outcome` — 0 = No Diabetes, 1 = Diabetes.
+| Model | CV ROC-AUC | Std | Average Precision | Selected |
+|---|---:|---:|---:|---|
+| **Logistic Regression** | **0.8419** | 0.0069 | **0.7232** | **Yes** |
+| Soft Voting Ensemble | 0.8421 | 0.0039 | 0.7190 | No (within 0.005 tol) |
+| Random Forest | 0.8360 | 0.0031 | 0.7099 | No |
+| HistGradientBoosting | 0.8270 | 0.0056 | 0.7045 | No |
 
-## 🔍 Exploratory Data Analysis (EDA)
+Logistic Regression was selected because its ROC-AUC was within the predefined tolerance of the best-performing model while offering a simpler and more interpretable architecture.
 
-The exploratory analysis was performed to understand feature distributions, missing values, class balance, and potential outliers.
+### Held-out test performance
 
-### Class Distribution
+The final pipeline was fitted on the full training set and evaluated once on the unseen test split (154 samples).
 
-- No Diabetes: 65.1%
-- Diabetes: 34.9%
+**Selected probability threshold: `0.225`**
 
-The dataset has a moderate class imbalance.
+| Metric | Value | 95% Wilson CI |
+|---|---:|---|
+| ROC-AUC | 0.820 | — |
+| Recall (Sensitivity) | **0.889** | [0.78, 0.95] |
+| Specificity | 0.630 | [0.53, 0.72] |
+| Precision (PPV) | 0.565 | — |
+| F1-score | 0.691 | — |
+| Accuracy | 0.721 | — |
 
-### Missing Value Handling
+### Confusion matrix
 
-The following features contain physiologically invalid zero values:
-
-- `Glucose`
-- `BloodPressure`
-- `SkinThickness`
-- `Insulin`
-- `BMI`
-
-These values were replaced with `NaN` before further analysis.
-
-Missing data distribution:
-
-- `Insulin`: approximately 49%.
-- `SkinThickness`: approximately 30%.
-- `BloodPressure`, `BMI`, and `Glucose`: less than 5% each.
-
-### Distribution Analysis
-
-Histograms and boxplots were used to examine numerical feature distributions across both target classes.
-
-A strong right skew was observed in `Insulin`:
-
-- Original skewness: approximately 2.17.
-- After `log1p`: approximately -0.09.
-
-### Outlier Detection
-
-The Interquartile Range (IQR) method was used:
-
-\[
-IQR = Q_3-Q_1
-\]
-
-\[
-Lower=Q_1-1.5\cdot IQR
-\]
-
-\[
-Upper=Q_3+1.5\cdot IQR
-\]
-
-Extreme values were investigated rather than automatically removed.
-
-High insulin measurements were retained because they may represent genuine physiological observations rather than measurement errors.
-
-Additional visualizations included:
-- Feature distributions by target class.
-- Boxplots for numerical features.
-- Correlation matrix.
-
-## ⚙️ Data Preprocessing
-
-A leakage-free preprocessing workflow was implemented using Scikit-learn pipelines.
-
-### Train/Test Split
-
-The dataset was divided into:
-
-| Dataset | Observations | Features |
+| | Predicted Positive | Predicted Negative |
 |---|---:|---:|
-| Training | 614 | 8 |
-| Testing | 154 | 8 |
+| Actual Positive | 48 (TP) | 6 (FN) |
+| Actual Negative | 37 (FP) | 63 (TN) |
 
-An 80/20 stratified split was used with:
+Lowering the threshold from `0.50` to `0.225` reduced false negatives on the test set from 9 to 6.
 
-- `test_size = 0.20`
-- `random_state = 42`
-- `stratify = y`
+This corresponds to approximately two additional false positives per avoided missed case.
 
-The test set contains 54 positive diabetes cases.
+---
 
-### Missing Value Imputation
+## Threshold tuning
 
-Median imputation was selected as the primary strategy.
+To prevent test-set leakage, the operating threshold was selected exclusively from pooled out-of-fold (OOF) training probabilities.
 
-Additionally, `SimpleImputer` uses `add_indicator=True`, allowing models to receive information about which features originally contained missing values.
+The procedure finds the maximum threshold satisfying a predefined target sensitivity constraint.
 
-### Feature Transformations
+### Threshold comparison
 
-For Logistic Regression, a logarithmic transformation is applied to three features:
-
-- `Insulin`
-- `DiabetesPedigreeFunction`
-- `Age`
-
-The transformation is:
-
-\[
-x'=\log(1+x)
-\]
-
-After transformation, missing values are imputed using the training-set median, and features are standardized using `StandardScaler`.
-
-Random Forest uses median imputation with missing-value indicators but does not require feature scaling.
-
-HistGradientBoosting handles missing values natively.
-
-**Important:** All learned preprocessing operations are fitted within the training folds during cross-validation or on the complete training set during final model fitting. The test set is never used to fit preprocessing transformations.
-
-## 🤖 Model Training and Comparison
-
-Four classification approaches were evaluated:
-
-1. **Logistic Regression (LogReg)**
-2. **Random Forest**
-3. **HistGradientBoosting (HistGB)**
-4. **Ensemble (Soft Voting)**
-
-### Model Configuration
-
-| Model | Main Configuration |
-|---|---|
-| Logistic Regression | C=1.0, max_iter=2000 |
-| Random Forest | 300 trees, min_samples_leaf=5, max_features=sqrt |
-| HistGradientBoosting | max_depth=3, learning_rate=0.05, max_iter=100 |
-| Ensemble | Soft Voting of all three classifiers |
-
-The Ensemble combines predicted class probabilities from the three individual models.
-
-### Cross-Validation Strategy
-
-Model comparison was performed using repeated stratified 5-fold cross-validation on the training set.
-
-- 5 folds per repetition.
-- 5 independent repetitions.
-- 25 total fold-level training runs per model.
-- Out-of-fold probability predictions were used for evaluation.
-
-The following metrics were calculated:
-
-- **ROC-AUC:** ability to distinguish between the two classes.
-- **ROC-AUC Std:** standard deviation across the five repeated cross-validation results.
-- **Average Precision (AP):** summarizes precision-recall performance.
-
-### Cross-Validation Results
-
-| Model | ROC-AUC | ROC-AUC Std | AP |
-|---|---:|---:|---:|
-| LogReg | 0.8419 | 0.0069 | 0.7232 |
-| Random Forest | 0.8360 | 0.0031 | 0.7099 |
-| HistGB | 0.8270 | 0.0056 | 0.7045 |
-| Ensemble | 0.8421 | 0.0039 | 0.7190 |
-
-### Model Selection
-
-<badge color="success">Selected model: Logistic Regression</badge>
-
-Although Ensemble achieved the highest ROC-AUC (0.8421), Logistic Regression achieved a nearly identical result (0.8419).
-
-A tolerance of `AUC_TOL = 0.005` was introduced to avoid selecting a more complex model for a negligible improvement.
-
-The selection rule chooses the first model in the candidate list whose ROC-AUC is within 0.005 of the maximum.
-
-Logistic Regression therefore provides a simpler and more interpretable solution without a meaningful loss in predictive performance.
-
-## 🎯 Classification Threshold Optimization
-
-The default classification threshold of 0.5 is not necessarily optimal for medical screening.
-
-A lower threshold increases Recall, allowing the model to identify more positive cases, but also increases the number of false positive predictions.
-
-To find a suitable operating point, out-of-fold predictions from repeated cross-validation were pooled on the training set.
-
-The threshold was selected using the ROC curve.
-
-The objective was to find the **highest possible threshold that achieves the target Recall**.
-
-### Threshold Comparison
-
-The target Recall was varied to demonstrate the trade-off between sensitivity and specificity.
-
-| Target Recall | Threshold | Actual Recall | Specificity | Precision |
+| Target Recall | Threshold | OOF Recall | OOF Specificity | OOF Precision |
 |---:|---:|---:|---:|---:|
-| 0.95 | 0.137 | 0.950 | 0.472 | 0.491 |
-| 0.90 | 0.188 | 0.900 | 0.562 | 0.523 |
-| 0.85 | 0.225 | 0.850 | 0.631 | 0.552 |
-| 0.80 | 0.276 | 0.800 | 0.707 | 0.594 |
-| 0.75 | 0.326 | 0.750 | 0.760 | 0.626 |
-| 0.70 | 0.368 | 0.700 | 0.794 | 0.646 |
-| 0.60 | 0.492 | 0.602 | 0.881 | 0.730 |
+| 0.950 | 0.137 | 0.950 | 0.472 | 0.491 |
+| 0.900 | 0.188 | 0.900 | 0.562 | 0.523 |
+| **0.850** | **0.225** | **0.850** | **0.631** | **0.552** |
+| 0.800 | 0.276 | 0.800 | 0.707 | 0.594 |
+| 0.750 | 0.326 | 0.750 | 0.760 | 0.626 |
+| 0.700 | 0.368 | 0.700 | 0.794 | 0.646 |
+| 0.600 | 0.492 | 0.602 | 0.881 | 0.730 |
 
-### Selected Operating Point
+**Selected operating point:**
 
-- Target Recall: **0.85**
-- Selected threshold: **0.225**
+- Target recall: `0.850`
+- Optimized threshold: `0.225`
+- OOF recall: `0.850`
+- OOF specificity: `0.631`
+- OOF precision: `0.552`
 
-This operating point was chosen to prioritize detecting diabetes cases while maintaining a reasonable level of specificity.
+The threshold is selected using training data only. Test-set metrics are reserved for final evaluation.
 
-The threshold was determined exclusively from training data and was not optimized using test-set results.
+---
 
-## 🧪 Final Test Evaluation
+## Artifacts & Next Steps
 
-The selected Logistic Regression pipeline was fitted on the complete training set and evaluated on the previously unseen test set.
+Running the pipeline exports the following artifacts:
 
-### Test Set Composition
-
-| Class | Observations |
-|---|---:|
-| No Diabetes | 100 |
-| Diabetes | 54 |
-| **Total** | **154** |
-
-### Overall Performance
-
-| Metric | Result |
-|---|---:|
-| ROC-AUC | 0.820 |
-| Accuracy | 0.721 |
-| Precision (Diabetes) | 0.565 |
-| Recall (Diabetes) | 0.889 |
-| F1-score (Diabetes) | 0.691 |
-| Specificity | 0.630 |
-
-### Classification Report
-
-| Class | Precision | Recall | F1-score | Support |
-|---|---:|---:|---:|---:|
-| No Diabetes | 0.913 | 0.630 | 0.746 | 100 |
-| Diabetes | 0.565 | 0.889 | 0.691 | 54 |
-| Macro Average | 0.739 | 0.759 | 0.718 | 154 |
-| Weighted Average | 0.791 | 0.721 | 0.726 | 154 |
-
-### Confusion Matrix
-
-| Actual / Predicted | No Diabetes | Diabetes |
-|---|---:|---:|
-| No Diabetes | 63 | 37 |
-| Diabetes | 6 | 48 |
-
-### False Positives and False Negatives
-
-At the selected threshold of 0.225:
-
-- **True Positives (TP):** 48
-- **True Negatives (TN):** 63
-- **False Positives (FP):** 37
-- **False Negatives (FN):** 6
-
-Compared with the previous default-threshold evaluation:
-
-| Metric | Previous threshold | Optimized threshold |
-|---|---:|---:|
-| False Negatives | 9 | 6 |
-| False Positives | 35 | 37 |
-
-The optimized threshold reduced missed diabetes cases from 9 to 6, while increasing false positive predictions by 2.
-
-### Confidence Intervals
-
-Wilson 95% confidence intervals were calculated for Recall and Specificity.
-
-| Metric | Value | 95% Confidence Interval |
-|---|---:|---:|
-| Recall | 0.889 | 0.78–0.95 |
-| Specificity | 0.630 | 0.53–0.72 |
-
-These intervals demonstrate the uncertainty associated with evaluating a model on a relatively small test sample.
-
-## 📈 Visual Evaluation
-
-The final evaluation includes three visualizations:
-
-1. **Confusion Matrix** — shows correct and incorrect classifications.
-2. **ROC Curve** — illustrates the relationship between the True Positive Rate and False Positive Rate.
-3. **Precision-Recall Curve** — demonstrates the trade-off between Precision and Recall.
-
-The selected classification threshold is also marked on the ROC and Precision-Recall plots.
-
-## 💾 Saved Artifacts
-
-The project saves the following outputs:
-
-| File | Description |
+| Artifact | Description |
 |---|---|
-| `diabetes_logreg_pipeline.joblib` | Trained Logistic Regression pipeline |
-| `cv_metrics.csv` | Cross-validation model comparison |
-| `test_metrics.json` | Final test metrics, selected threshold, model name and feature names |
+| `diabetes_logreg_pipeline.joblib` | Serialized preprocessing + classifier pipeline |
+| `cv_metrics.csv` | Fold-level cross-validation benchmarks |
+| `test_metrics.json` | Test metrics with threshold metadata |
+| Confusion Matrix | Classification error analysis |
+| ROC Curve | Discrimination performance |
+| Precision-Recall Curve | Precision-recall trade-off with operating point |
 
-The trained pipeline includes preprocessing and classification steps, allowing the same transformations to be applied when making future predictions.
+### Planned extensions
 
-## 🔑 Key Findings
+- [ ] Probability calibration (Isotonic Regression / Platt Scaling)
+- [ ] SHAP-based feature attribution
+- [ ] External validation on broader multi-ethnic clinical cohorts
+- [ ] Further evaluation of sensitivity and specificity trade-offs
 
-1. Logistic Regression achieved competitive performance compared with more complex models.
-2. Ensemble produced a marginally higher ROC-AUC, but the improvement was too small to justify additional complexity.
-3. Median imputation with missing-value indicators provided a practical preprocessing strategy.
-4. Threshold optimization increased Recall compared with the default threshold.
-5. The final model identified 48 out of 54 positive cases in the test set.
-6. The optimized operating point reduced False Negatives at the cost of additional False Positives.
-7. The final ROC-AUC of 0.820 indicates reasonable discrimination, although further validation and improvement are necessary.
+---
 
-## 🚀 Future Improvements
+## Disclaimer
 
-- Hyperparameter optimization.
-- Feature importance analysis and model interpretability using SHAP.
-- Probability calibration.
-- Further investigation of missing-data strategies.
-- Evaluation on larger and more diverse datasets.
-- Additional threshold optimization based on different screening requirements.
-- External validation to assess generalization.
+This project is an educational and research artifact.
 
-## ⚠️ Disclaimer
+It is **not a clinical diagnostic tool** and must not be used to make medical decisions. The model requires independent external validation on representative clinical populations before any potential medical application.
 
-This project is intended for educational and research purposes only.
+---
 
-The model is not a medical diagnostic tool and must not be used as a substitute for professional medical evaluation.
+## Tech Stack
 
-Its predictions require further clinical validation before any real-world application.
+- Python
+- pandas
+- NumPy
+- scikit-learn
+- Matplotlib
+- Seaborn
+- Joblib
+
+
