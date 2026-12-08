@@ -1,0 +1,8 @@
+              precision    recall  f1-score   support
+
+ No Diabetes      0.913     0.630     0.746       100
+    Diabetes      0.565     0.889     0.691        54
+
+    accuracy                          0.721       154
+   macro avg      0.739     0.759     0.718       154
+weighted avg      0.791     0.721     0.726       154
